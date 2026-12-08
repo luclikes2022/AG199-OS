@@ -6,23 +6,37 @@ CFLAGS = -m32 -ffreestanding -O2 -Wall -Wextra -fno-exceptions -fno-stack-protec
 ASFLAGS = --32
 LDFLAGS = -m elf_i386 -T linker.ld
 
-all: myos.iso
+BUILD_DIR = build
+ISO_STAGE = $(BUILD_DIR)/iso
+ISO_FILE = $(BUILD_DIR)/myos.iso
 
-boot.o: boot.s
-	$(AS) $(ASFLAGS) boot.s -o boot.o
+.PHONY: all run run-only clean
 
-kernel.o: kernel.c
-	$(CC) $(CFLAGS) -c kernel.c -o kernel.o
+all: $(ISO_FILE)
 
-myos.bin: boot.o kernel.o linker.ld
-	$(LD) $(LDFLAGS) boot.o kernel.o -o myos.bin
+$(BUILD_DIR)/boot.o: boot.s
+	mkdir -p $(BUILD_DIR)
+	$(AS) $(ASFLAGS) boot.s -o $(BUILD_DIR)/boot.o
 
-myos.iso: myos.bin iso/boot/grub/grub.cfg
-	cp myos.bin iso/boot/myos.bin
-	grub-mkrescue -o myos.iso iso
+$(BUILD_DIR)/kernel.o: kernel.c
+	mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c kernel.c -o $(BUILD_DIR)/kernel.o
 
-run: myos.iso
-	qemu-system-i386 -cdrom myos.iso
+$(BUILD_DIR)/myos.bin: $(BUILD_DIR)/boot.o $(BUILD_DIR)/kernel.o linker.ld
+	$(LD) $(LDFLAGS) $(BUILD_DIR)/boot.o $(BUILD_DIR)/kernel.o -o $(BUILD_DIR)/myos.bin
+
+$(ISO_FILE): $(BUILD_DIR)/myos.bin iso/boot/grub/grub.cfg
+	mkdir -p $(ISO_STAGE)/boot/grub
+	cp $(BUILD_DIR)/myos.bin $(ISO_STAGE)/boot/myos.bin
+	cp iso/boot/grub/grub.cfg $(ISO_STAGE)/boot/grub/grub.cfg
+	grub-mkrescue -o $(ISO_FILE) $(ISO_STAGE)
+	rm -rf $(ISO_STAGE)
+
+run: $(ISO_FILE)
+	qemu-system-i386 -cdrom $(ISO_FILE)
+
+run-only:
+	qemu-system-i386 -cdrom $(ISO_FILE)
 
 clean:
-	rm -f *.o *.bin *.iso iso/boot/myos.bin
+	rm -rf $(BUILD_DIR)
