@@ -182,7 +182,7 @@ void kernel_main(void) {
             blink_counter = 0;
             cursor_visible = !cursor_visible;
             if (cursor_visible) {
-                draw_cursor_char('_');
+                draw_cursor_char('|');
             } else {
                 hide_cursor(line_buffer, cursor_index, line_len);
             }
