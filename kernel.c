@@ -173,7 +173,7 @@ void kernel_main(void) {
 
     uint32_t blink_counter = 0;
     int cursor_visible = 1;
-    draw_cursor_char('_');
+    draw_cursor_char('|');
 
     while (1) {
         // 1. Handle cursor blink timing
@@ -246,6 +246,6 @@ void kernel_main(void) {
         // Immediately show '|' at the new position after any keypress
         blink_counter = 0;
         cursor_visible = 1;
-        draw_cursor_char('_');
+        draw_cursor_char('|');
     }
 }
