@@ -6,7 +6,6 @@
 #define VGA_HEIGHT 25
 volatile uint16_t* const VGA_MEMORY = (uint16_t*)0xB8000;
 
-// Special key codes (above standard 0-127 ASCII)
 #define KEY_LEFT  0x80
 #define KEY_RIGHT 0x81
 
@@ -25,10 +24,36 @@ static inline void outb(uint16_t port, uint8_t val) {
     __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
+// --- Freestanding String Helpers ---
+int str_eq(const char* a, const char* b) {
+    while (*a && *b) {
+        if (*a != *b) return 0;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
+int starts_with(const char* str, const char* prefix) {
+    while (*prefix) {
+        if (*str != *prefix) return 0;
+        str++; prefix++;
+    }
+    return 1;
+}
+
+void str_copy(char* dest, const char* src, size_t max_len) {
+    size_t i = 0;
+    while (i < max_len - 1 && src[i] != '\0') {
+        dest[i] = src[i];
+        i++;
+    }
+    dest[i] = '\0';
+}
+
 // --- VGA Screen Output ---
 void disable_hardware_cursor(void) {
     outb(0x3D4, 0x0A);
-    outb(0x3D5, 0x20); // Bit 5 disables the hardware underline cursor
+    outb(0x3D5, 0x20);
 }
 
 void clear_screen(void) {
@@ -82,7 +107,14 @@ void print(const char* str) {
     }
 }
 
-// --- PS/2 Keyboard Driver (Non-Blocking Polling Set 1) ---
+void print_colored(const char* str, uint8_t color) {
+    uint8_t old = terminal_color;
+    terminal_color = color;
+    print(str);
+    terminal_color = old;
+}
+
+// --- PS/2 Keyboard Driver ---
 const char scancode_lower[128] = {
     0,  27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
     '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
@@ -101,56 +133,288 @@ const char scancode_upper[128] = {
 
 int shift_pressed = 0;
 
-// Returns 0 if no key is currently ready so the cursor can keep blinking
 uint8_t keyboard_poll(void) {
-    if (!(inb(0x64) & 1)) {
-        return 0;
-    }
+    if (!(inb(0x64) & 1)) return 0;
 
     uint8_t scancode = inb(0x60);
 
-    // Handle extended two-byte keys (Arrow keys start with 0xE0)
     if (scancode == 0xE0) {
-        while (!(inb(0x64) & 1)) { } // Wait for the second byte
+        while (!(inb(0x64) & 1)) { }
         uint8_t ext = inb(0x60);
         if (ext == 0x4B) return KEY_LEFT;
         if (ext == 0x4D) return KEY_RIGHT;
         return 0;
     }
 
-    // Track Left Shift (0x2A) and Right Shift (0x36)
-    if (scancode == 0x2A || scancode == 0x36) {
-        shift_pressed = 1;
-        return 0;
-    }
-    if (scancode == 0xAA || scancode == 0xB6) {
-        shift_pressed = 0;
-        return 0;
-    }
-
-    // Ignore key-release events
-    if (scancode & 0x80) {
-        return 0;
-    }
+    if (scancode == 0x2A || scancode == 0x36) { shift_pressed = 1; return 0; }
+    if (scancode == 0xAA || scancode == 0xB6) { shift_pressed = 0; return 0; }
+    if (scancode & 0x80) return 0;
 
     if (scancode < 128) {
         return (uint8_t)(shift_pressed ? scancode_upper[scancode] : scancode_lower[scancode]);
     }
     return 0;
 }
+// --- In-Memory Filesystem (RAMFS) ---
+#define MAX_NODES 64
+#define MAX_NAME  24
+#define MAX_DATA  256
 
-// --- Software Blinking '|' Cursor & Line Redraw Helpers ---
+typedef struct {
+    int used;
+    int is_folder;
+    int parent;
+    char name[MAX_NAME];
+    char data[MAX_DATA];
+} Node;
+
+Node fs[MAX_NODES];
+int current_dir = 0;
+int is_permitted = 0;
+
+void fs_init(void) {
+    for (int i = 0; i < MAX_NODES; i++) fs[i].used = 0;
+
+    fs[0].used = 1; fs[0].is_folder = 1; fs[0].parent = 0;
+    str_copy(fs[0].name, "/", MAX_NAME);
+
+    fs[1].used = 1; fs[1].is_folder = 1; fs[1].parent = 0;
+    str_copy(fs[1].name, "system", MAX_NAME);
+
+    fs[2].used = 1; fs[2].is_folder = 1; fs[2].parent = 0;
+    str_copy(fs[2].name, "home", MAX_NAME);
+}
+
+int fs_find(const char* name, int dir) {
+    for (int i = 1; i < MAX_NODES; i++) {
+        if (fs[i].used && fs[i].parent == dir && str_eq(fs[i].name, name)) return i;
+    }
+    return -1;
+}
+
+int fs_alloc(void) {
+    for (int i = 1; i < MAX_NODES; i++) {
+        if (!fs[i].used) return i;
+    }
+    return -1;
+}
+
+int fs_has_children(int dir) {
+    for (int i = 1; i < MAX_NODES; i++) {
+        if (fs[i].used && fs[i].parent == dir) return 1;
+    }
+    return 0;
+}
+
+// --- Terminal Commands ---
+void cmd_mkdir(const char* name) {
+    if (*name == '\0') { print("Usage: Mkdir <folder>\n"); return; }
+    if (fs_find(name, current_dir) != -1) { print("Error: Already exists.\n"); return; }
+    int idx = fs_alloc();
+    if (idx == -1) { print("Error: Storage full.\n"); return; }
+
+    fs[idx].used = 1; fs[idx].is_folder = 1; fs[idx].parent = current_dir;
+    str_copy(fs[idx].name, name, MAX_NAME);
+    fs[idx].data[0] = '\0';
+}
+
+void cmd_rmdir(const char* name) {
+    if (*name == '\0') { print("Usage: Rmdir <folder>\n"); return; }
+    int idx = fs_find(name, current_dir);
+    if (idx == -1 || !fs[idx].is_folder) { print("Error: Folder not found.\n"); return; }
+    if (idx == 1 && !is_permitted) {
+        print_colored("Permission denied. Use: Permit Rmdir system\n", 0x0C);
+        return;
+    }
+    if (fs_has_children(idx)) { print("Error: Folder is not empty.\n"); return; }
+    fs[idx].used = 0;
+}
+
+void cmd_file(const char* name) {
+    if (*name == '\0') { print("Usage: File <filename>\n"); return; }
+    if (fs_find(name, current_dir) != -1) { print("Error: Already exists.\n"); return; }
+    int idx = fs_alloc();
+    if (idx == -1) { print("Error: Storage full.\n"); return; }
+
+    fs[idx].used = 1; fs[idx].is_folder = 0; fs[idx].parent = current_dir;
+    str_copy(fs[idx].name, name, MAX_NAME);
+    str_copy(fs[idx].data, "AG199-OS File Data", MAX_DATA);
+}
+
+void cmd_rmfile(const char* name) {
+    if (*name == '\0') { print("Usage: Rmfile <filename>\n"); return; }
+    int idx = fs_find(name, current_dir);
+    if (idx == -1 || fs[idx].is_folder) { print("Error: File not found.\n"); return; }
+    if (current_dir == 1 && !is_permitted) {
+        print_colored("Permission denied. Use: Permit Rmfile <filename>\n", 0x0C);
+        return;
+    }
+    fs[idx].used = 0;
+}
+
+void cmd_goto(const char* name) {
+    if (*name == '\0') { print("Usage: goto <folder | .. | />\n"); return; }
+    if (str_eq(name, "/")) { current_dir = 0; return; }
+    if (str_eq(name, "..")) { current_dir = fs[current_dir].parent; return; }
+
+    int target_dir = current_dir;
+    size_t i = 0;
+    if (name[0] == '/') {
+        target_dir = 0; // Start from root "/"
+        i = 1;
+    }
+
+    char part[MAX_NAME];
+    while (name[i] != '\0') {
+        size_t j = 0;
+        while (name[i] != '\0' && name[i] != '/' && j < MAX_NAME - 1) {
+            if (name[i] != '"') part[j++] = name[i];
+            i++;
+        }
+        part[j] = '\0';
+        if (name[i] == '/') i++;
+
+        if (part[0] == '\0') continue;
+        if (str_eq(part, "..")) {
+            target_dir = fs[target_dir].parent;
+        } else {
+            int idx = fs_find(part, target_dir);
+            if (idx == -1 || !fs[idx].is_folder) {
+                print("Error: Directory not found.\n");
+                return;
+            }
+            target_dir = idx;
+        }
+    }
+    current_dir = target_dir;
+}
+
+
+void cmd_see(void) {
+    int count = 0;
+    for (int i = 1; i < MAX_NODES; i++) {
+        if (fs[i].used && fs[i].parent == current_dir) {
+            print_colored(fs[i].is_folder ? "[DIR]  " : "[FILE] ", fs[i].is_folder ? 0x0B : 0x0A);
+            print(fs[i].name);
+            putchar('\n');
+            count++;
+        }
+    }
+    if (count == 0) print("(empty)\n");
+}
+
+void cmd_cp(const char* args) {
+    char src[MAX_NAME], dest[MAX_NAME];
+    size_t i = 0, j = 0;
+
+    while (args[i] && args[i] != ' ' && j < MAX_NAME - 1) src[j++] = args[i++];
+    src[j] = '\0';
+    while (args[i] == ' ') i++;
+    j = 0;
+    while (args[i] && args[i] != ' ' && j < MAX_NAME - 1) dest[j++] = args[i++];
+    dest[j] = '\0';
+
+    if (!src[0] || !dest[0]) { print("Usage: Cp <source_file> <new_file>\n"); return; }
+    int src_idx = fs_find(src, current_dir);
+    if (src_idx == -1 || fs[src_idx].is_folder) { print("Error: Source file not found.\n"); return; }
+    if (fs_find(dest, current_dir) != -1) { print("Error: Destination already exists.\n"); return; }
+
+    int new_idx = fs_alloc();
+    if (new_idx == -1) { print("Error: Storage full.\n"); return; }
+
+    fs[new_idx].used = 1; fs[new_idx].is_folder = 0; fs[new_idx].parent = current_dir;
+    str_copy(fs[new_idx].name, dest, MAX_NAME);
+    str_copy(fs[new_idx].data, fs[src_idx].data, MAX_DATA);
+}
+
+void cmd_pkg(const char* pkg_name) {
+    if (!is_permitted) {
+        print_colored("Permission denied. Use: Permit Pkg <package>\n", 0x0C);
+        return;
+    }
+    if (*pkg_name == '\0') { print("Usage: Permit Pkg <calc | notes | net>\n"); return; }
+    if (str_eq(pkg_name, "calc") || str_eq(pkg_name, "notes") || str_eq(pkg_name, "net")) {
+        print("Grabbing package: ");
+        print(pkg_name);
+        print("...\n");
+
+        if (fs_find(pkg_name, 1) == -1) {
+            int idx = fs_alloc();
+            if (idx != -1) {
+                fs[idx].used = 1; fs[idx].is_folder = 0; fs[idx].parent = 1;
+                str_copy(fs[idx].name, pkg_name, MAX_NAME);
+                str_copy(fs[idx].data, "Installed Package Binary", MAX_DATA);
+            }
+        }
+        print_colored("Installed into /system!\n", 0x0A);
+    } else {
+        print("Package not found. Available: calc, notes, net\n");
+    }
+}
+// --- Command Router ---
+void execute_command(const char* input) {
+    while (*input == ' ') input++;
+    if (*input == '\0') return;
+
+    if (starts_with(input, "Permit ")) {
+        is_permitted = 1;
+        execute_command(input + 7);
+        is_permitted = 0;
+    } else if (str_eq(input, "permit"))  { print("Permit: Error Line 1:8 Expected Operation (/help for command list)\n"); }
+    else if (starts_with(input, "pkg ")) { cmd_pkg(input + 4); }
+    else if (str_eq(input, "pkg"))       { cmd_pkg(""); }
+    else if (starts_with(input, "mkdir ")) { cmd_mkdir(input + 6); }
+    else if (str_eq(input, "mkdir"))     { cmd_mkdir(""); }
+    else if (starts_with(input, "rmdir ")) { cmd_rmdir(input + 6); }
+    else if (str_eq(input, "rmdir"))     { cmd_rmdir(""); }
+    else if (starts_with(input, "file "))  { cmd_file(input + 5); }
+    else if (str_eq(input, "file"))      { cmd_file(""); }
+    else if (starts_with(input, "rmfile ")) { cmd_rmfile(input + 7); }
+    else if (str_eq(input, "rmfile"))    { cmd_rmfile(""); }
+    else if (starts_with(input, "goto "))  { cmd_goto(input + 5); }
+    else if (str_eq(input, "goto"))      { cmd_goto(""); }
+    else if (str_eq(input, "see"))       { cmd_see(); }
+        else if (str_eq(input, "/help")) {
+        print("Commands:\n");
+        print("  permit <cmd>   - Run command with permission\n");
+        print("  pkg <name>     - Grab package (calc, notes, net)\n");
+        print("  mkdir <dir>    - Create a folder\n");
+        print("  rmdir <dir>    - Remove an empty folder\n");
+        print("  file <name>    - Create a file\n");
+        print("  rmfile <name>  - Remove a file\n");
+        print("  goto <path>    - Go to folder (e.g. /system, .., /)\n");
+        print("  see            - List files and folders here\n");
+        print("  cp <src> <dst> - Copy a file\n");
+    }
+
+    else if (starts_with(input, "cp "))    { cmd_cp(input + 3); }
+    else if (str_eq(input, "cp"))        { cmd_cp(""); }
+    else {
+        print("Unknown command: ");
+        print(input);
+        putchar('\n');
+    }
+}
+
+void print_prompt(void) {
+    print("root");
+    if (current_dir != 0) {
+        print(":");
+        print(fs[current_dir].name);
+    }
+    print("> ");
+}
+
+// --- Software Blinking '_' Cursor & Line Redraw Helpers ---
 void draw_cursor_char(char ch) {
     VGA_MEMORY[cursor_row * VGA_WIDTH + cursor_col] = ((uint16_t)terminal_color << 8) | (uint8_t)ch;
 }
 
-// Restores the real character under the cursor before moving or editing
 void hide_cursor(const char* buffer, size_t cursor_index, size_t line_len) {
     char under = (cursor_index < line_len) ? buffer[cursor_index] : ' ';
     draw_cursor_char(under);
 }
 
-// Redraws the current input line from start_col onward
 void redraw_line(size_t start_row, size_t start_col, const char* buffer, size_t line_len) {
     for (size_t i = 0; i <= line_len; i++) {
         size_t pos = start_row * VGA_WIDTH + start_col + i;
@@ -163,10 +427,13 @@ void redraw_line(size_t start_row, size_t start_col, const char* buffer, size_t 
 void kernel_main(void) {
     disable_hardware_cursor();
     clear_screen();
-    print("AG199-OS: Keyboard test::\n");
-    print("root> ");
+    fs_init();
 
-    char line_buffer[70]; // Fits cleanly on one 80-col row after "root> "
+    print("AG199-OS TERMINAL TEST:\n");
+    print("Commands: Permit, Pkg, Mkdir, Rmdir, File, Rmfile, Goto, See, Cp\n\n");
+    print_prompt();
+
+    char line_buffer[64];
     size_t line_len = 0;
     size_t cursor_index = 0;
     size_t prompt_start_col = cursor_col;
@@ -176,7 +443,6 @@ void kernel_main(void) {
     draw_cursor_char('_');
 
     while (1) {
-        // 1. Handle cursor blink timing
         blink_counter++;
         if (blink_counter >= 3000000) {
             blink_counter = 0;
@@ -188,13 +454,9 @@ void kernel_main(void) {
             }
         }
 
-        // 2. Check for keyboard input without freezing the blink loop
         uint8_t key = keyboard_poll();
-        if (key == 0) {
-            continue;
-        }
+        if (key == 0) continue;
 
-        // Erase the '|' before moving the cursor or changing text
         hide_cursor(line_buffer, cursor_index, line_len);
 
         if (key == KEY_LEFT) {
@@ -210,16 +472,11 @@ void kernel_main(void) {
         } else if (key == '\n') {
             putchar('\n');
             line_buffer[line_len] = '\0';
-
-            if (line_len > 0) {
-                print("Typed: ");
-                print(line_buffer);
-                putchar('\n');
-            }
+            execute_command(line_buffer);
 
             line_len = 0;
             cursor_index = 0;
-            print("root> ");
+            print_prompt();
             prompt_start_col = cursor_col;
         } else if (key == '\b') {
             if (cursor_index > 0) {
@@ -232,7 +489,6 @@ void kernel_main(void) {
                 redraw_line(cursor_row, prompt_start_col, line_buffer, line_len);
             }
         } else if (line_len < sizeof(line_buffer) - 1) {
-            // Insert character at cursor_index and shift existing characters right
             for (size_t i = line_len; i > cursor_index; i--) {
                 line_buffer[i] = line_buffer[i - 1];
             }
@@ -243,7 +499,6 @@ void kernel_main(void) {
             redraw_line(cursor_row, prompt_start_col, line_buffer, line_len);
         }
 
-        // Immediately show '|' at the new position after any keypress
         blink_counter = 0;
         cursor_visible = 1;
         draw_cursor_char('_');
