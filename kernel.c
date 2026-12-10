@@ -1,5 +1,8 @@
 #include <stdint.h>
 #include <stddef.h>
+#include "pci.h"
+#include "rtl8139.h"
+#include "net.h"
 
 // VGA Text Mode constants 80x25
 #define VGA_WIDTH  80
@@ -369,7 +372,89 @@ void cmd_pkg(const char* pkg_name) {
         print_color("Package not found. Available: calc, notes, net\n", COLOR_MISC);
     }
 }
-// --- Command Router ---
+
+static int parse_ipv4(const char *str, uint8_t out_ip[4]) {
+    int part = 0;
+    uint32_t val = 0;
+    int has_digit = 0;
+
+    for (int i = 0; str[i] != '\0'; i++) {
+        char c = str[i];
+        if (c >= '0' && c <= '9') {
+            val = val * 10 + (uint32_t)(c - '0');
+            if (val > 255) return 0;
+            has_digit = 1;
+        } else if (c == '.') {
+            if (!has_digit || part >= 3) return 0;
+            out_ip[part++] = (uint8_t)val;
+            val = 0;
+            has_digit = 0;
+        } else {
+            return 0;
+        }
+    }
+    if (!has_digit || part != 3) return 0;
+    out_ip[3] = (uint8_t)val;
+    return 1;
+}
+
+static void print_u8(uint8_t n) {
+    char buf[4];
+    int i = 0;
+    if (n == 0) {
+        putChar('0');
+        return;
+    }
+    while (n > 0) {
+        buf[i++] = '0' + (n % 10);
+        n /= 10;
+    }
+    while (i > 0) {
+        putChar(buf[--i]);
+    }
+}
+
+static void print_ip(const uint8_t ip[4]) {
+    for (int i = 0; i < 4; i++) {
+        print_u8(ip[i]);
+        if (i < 3) putChar('.');
+    }
+}
+
+void cmd_ping(const char *arg) {
+    while (*arg == ' ') arg++;
+    if (*arg == '\0') {
+        print_color("Usage: ping <ip or website>\n", COLOR_RED);
+        return;
+    }
+
+    uint8_t target_ip[4];
+    if (!parse_ipv4(arg, target_ip)) {
+        print("Resolving ");
+        print(arg);
+        print("...\n");
+        if (!net_dns_resolve(arg, target_ip)) {
+            print_color("ping: Could not resolve host.\n", COLOR_RED);
+            return;
+        }
+    }
+
+    print("Pinging ");
+    print_ip(target_ip);
+    print("...\n");
+
+    for (int i = 0; i < 4; i++) {
+        if (net_ping(target_ip)) {
+            print("Reply from ");
+            print_ip(target_ip);
+            print(": bytes=16 TTL=64\n");
+        } else {
+            print_color("Request timed out.\n", COLOR_RED);
+        }
+    }
+}
+
+// COMMAND_ROUTING
 void execute_command(const char* input) {
     while (*input == ' ') input++;
     if (*input == '\0') return;
@@ -392,19 +477,21 @@ void execute_command(const char* input) {
     else if (starts_with(input, "cd "))  { cmd_cd(input + 5); }
     else if (str_eq(input, "cd"))      { cmd_cd(""); }
     else if (str_eq(input, "ls"))       { cmd_ls(); }
-        else if (str_eq(input, "/help")) {
+    else if (starts_with(input, "ping ")) { cmd_ping(input + 5); }
+    else if (str_eq(input, "ping"))       { cmd_ping(""); }
+    else if (str_eq(input, "/help")) {
         print("Commands:\n");
-        print("  sudo <cmd>   - Run command with permission\n");
+        print("  sudo <cmd>     - Run command with permission\n");
         print("  pkg <name>     - Grab package (calc, notes, net)\n");
         print("  mkdir <dir>    - Create a folder\n");
         print("  rmdir <dir>    - Remove an empty folder\n");
         print("  file <name>    - Create a file\n");
         print("  rmfile <name>  - Remove a file\n");
-        print("  cd <path>    - Go to folder (e.g. /system, .., /)\n");
-        print("  ls            - List files and folders here\n");
+        print("  cd <path>      - Go to folder (e.g. /system, .., /)\n");
+        print("  ls             - List files and folders here\n");
         print("  cp <src> <dst> - Copy a file\n");
+        print("  ping <host>    - Ping an IP or website\n");
     }
-
     else if (starts_with(input, "cp "))    { cmd_cp(input + 3); }
     else if (str_eq(input, "cp"))        { cmd_cp(""); }
     else {
@@ -413,6 +500,7 @@ void execute_command(const char* input) {
         putChar('\n');
     }
 }
+
 
 void print_prompt(void) {
     print("root@host");
@@ -446,6 +534,23 @@ void kernel_main(void) {
     disableCursor();
     clearScreen();
     fs_init();
+
+    
+    uint32_t nic_io_base = pci_find_rtl8139();
+    if (nic_io_base != 0) {
+        rtl8139_init(nic_io_base);
+        print("RTL8139 Initialized!\n");
+
+        uint8_t gw[4] = {8, 8, 8, 8,};
+        if (net_ping(gw)) {
+            print("PING TEST: 8.8.8.8 (google.com): SUCCESS\n");
+        } else {
+            print("PING TEST: 8.8.8.8 (google.com) : TIMEOUT\n");
+        }
+    } else {
+        print_color("E: NO RTL8139 NIC FOUND.\n", COLOR_RED);
+    }
+
 
     print("AG199-OS TERMINAL TEST:\n");
     print("Commands: sudo, Pkg, Mkdir, Rmdir, File, Rmfile, cd, ls, Cp\n\n");
