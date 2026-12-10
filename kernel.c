@@ -1,17 +1,24 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// VGA Text Mode constants
+// VGA Text Mode constants 80x25
 #define VGA_WIDTH  80
 #define VGA_HEIGHT 25
 volatile uint16_t* const VGA_MEMORY = (uint16_t*)0xB8000;
+
+#define COLOR_DEFAULT 0x1F
+#define COLOR_RED 0x1C
+#define COLOR_DIR 0x1B
+#define COLOR_FILE 0x17
+#define COLOR_EXE 0x1A
+#define COLOR_MISC 0x1E
 
 #define KEY_LEFT  0x80
 #define KEY_RIGHT 0x81
 
 size_t cursor_row = 0;
 size_t cursor_col = 0;
-uint8_t terminal_color = 0x0F; // White text on black background
+uint8_t terminal_color = COLOR_DEFAULT; // White text on black background
 
 // FOR CHANGING COLOR: BACKGROUND, TEXT in "0x??"
 //0	Black	8	Dark Gray
@@ -118,7 +125,7 @@ void print(const char* str) {
     }
 }
 
-void print_colored(const char* str, uint8_t color) {
+void print_color(const char* str, uint8_t color) {
     uint8_t old = terminal_color;
     terminal_color = color;
     print(str);
@@ -220,9 +227,9 @@ int fs_has_children(int dir) {
 //TERMINAL OUTLINE
 void cmd_mkdir(const char* name) {
     if (*name == '\0') { print("Usage: Mkdir <folder>\n"); return; }
-    if (fs_find(name, current_dir) != -1) { print("Error: Already exists.\n"); return; }
+    if (fs_find(name, current_dir) != -1) { print_color("Error: Already exists.\n", COLOR_RED); return; }
     int idx = fs_alloc();
-    if (idx == -1) { print("Error: Storage full.\n"); return; }
+    if (idx == -1) { print_color("Error: Storage full.\n", COLOR_RED); return; }
 
     fs[idx].used = 1; fs[idx].is_folder = 1; fs[idx].parent = current_dir;
     str_copy(fs[idx].name, name, MAX_NAME);
@@ -232,20 +239,20 @@ void cmd_mkdir(const char* name) {
 void cmd_rmdir(const char* name) {
     if (*name == '\0') { print("Usage: Rmdir <folder>\n"); return; }
     int idx = fs_find(name, current_dir);
-    if (idx == -1 || !fs[idx].is_folder) { print("Error: Folder not found.\n"); return; }
+    if (idx == -1 || !fs[idx].is_folder) { print_color("Error: Folder not found.\n", COLOR_RED); return; }
     if (idx == 1 && !is_sudoted) {
-        print_colored("Permission denied. Use: sudo Rmdir system\n", 0x0C);
+        print_color("Permission denied. Use: sudo Rmdir system\n", COLOR_RED);
         return;
     }
-    if (fs_has_children(idx)) { print("Error: Folder is not empty.\n"); return; }
+    if (fs_has_children(idx)) { print_color("Error: Folder is not empty.\n", COLOR_RED); return; }
     fs[idx].used = 0;
 }
 
 void cmd_file(const char* name) {
     if (*name == '\0') { print("Usage: File <filename>\n"); return; }
-    if (fs_find(name, current_dir) != -1) { print("Error: Already exists.\n"); return; }
+    if (fs_find(name, current_dir) != -1) { print_color("Error: Already exists.\n", COLOR_RED); return; }
     int idx = fs_alloc();
-    if (idx == -1) { print("Error: Storage full.\n"); return; }
+    if (idx == -1) { print_color("Error: Storage full.\n", COLOR_RED); return; }
 
     fs[idx].used = 1; fs[idx].is_folder = 0; fs[idx].parent = current_dir;
     str_copy(fs[idx].name, name, MAX_NAME);
@@ -255,9 +262,9 @@ void cmd_file(const char* name) {
 void cmd_rmfile(const char* name) {
     if (*name == '\0') { print("Usage: Rmfile <filename>\n"); return; }
     int idx = fs_find(name, current_dir);
-    if (idx == -1 || fs[idx].is_folder) { print("Error: File not found.\n"); return; }
+    if (idx == -1 || fs[idx].is_folder) { print_color("Error: File not found.\n", COLOR_RED); return; }
     if (current_dir == 1 && !is_sudoted) {
-        print_colored("Permission denied. Use: sudo Rmfile <filename>\n", 0x0C);
+        print_color("Permission denied. Use: sudo Rmfile <filename>\n", COLOR_MISC);
         return;
     }
     fs[idx].used = 0;
@@ -291,7 +298,7 @@ void cmd_cd(const char* name) {
         } else {
             int idx = fs_find(part, target_dir);
             if (idx == -1 || !fs[idx].is_folder) {
-                print("Error: Directory not found.\n");
+                print_color("Error: Directory not found.\n", COLOR_RED);
                 return;
             }
             target_dir = idx;
@@ -305,7 +312,7 @@ void cmd_ls(void) {
     int count = 0;
     for (int i = 1; i < MAX_NODES; i++) {
         if (fs[i].used && fs[i].parent == current_dir) {
-            print_colored(fs[i].is_folder ? "[DIR]  " : "[FILE] ", fs[i].is_folder ? 0x0B : 0x0A);
+            print_color(fs[i].is_folder ? "[DIR]  " : "[FILE] ", fs[i].is_folder ? COLOR_DIR : COLOR_FILE);
             print(fs[i].name);
             putChar('\n');
             count++;
@@ -327,11 +334,11 @@ void cmd_cp(const char* args) {
 
     if (!src[0] || !dest[0]) { print("Usage: Cp <source_file> <new_file>\n"); return; }
     int src_idx = fs_find(src, current_dir);
-    if (src_idx == -1 || fs[src_idx].is_folder) { print("Error: Source file not found.\n"); return; }
-    if (fs_find(dest, current_dir) != -1) { print("Error: Destination already exists.\n"); return; }
+    if (src_idx == -1 || fs[src_idx].is_folder) { print_color("Error: Source file not found.\n", COLOR_RED); return; }
+    if (fs_find(dest, current_dir) != -1) { print_color("Error: Destination already exists.\n", COLOR_RED); return; }
 
     int new_idx = fs_alloc();
-    if (new_idx == -1) { print("Error: Storage full.\n"); return; }
+    if (new_idx == -1) { print_color("Error: Storage full.\n", COLOR_RED); return; }
 
     fs[new_idx].used = 1; fs[new_idx].is_folder = 0; fs[new_idx].parent = current_dir;
     str_copy(fs[new_idx].name, dest, MAX_NAME);
@@ -340,7 +347,7 @@ void cmd_cp(const char* args) {
 
 void cmd_pkg(const char* pkg_name) {
     if (!is_sudoted) {
-        print_colored("Permission denied. Use: sudo Pkg <package>\n", 0x0C);
+        print_color("Permission denied. Use: sudo Pkg <package>\n", COLOR_MISC);
         return;
     }
     if (*pkg_name == '\0') { print("Usage: sudo Pkg <calc | notes | net>\n"); return; }
@@ -357,9 +364,9 @@ void cmd_pkg(const char* pkg_name) {
                 str_copy(fs[idx].data, "Installed Package Binary", MAX_DATA);
             }
         }
-        print_colored("Installed into /system!\n", 0x0A);
+        print_color("Installed into /system!\n", COLOR_MISC);
     } else {
-        print("Package not found. Available: calc, notes, net\n");
+        print_color("Package not found. Available: calc, notes, net\n", COLOR_MISC);
     }
 }
 // --- Command Router ---
@@ -369,9 +376,9 @@ void execute_command(const char* input) {
 
     if (starts_with(input, "sudo ")) {
         is_sudoted = 1;
-        execute_command(input + 7);
+        execute_command(input + 5);
         is_sudoted = 0;
-    } else if (str_eq(input, "sudo"))  { print("sudo: Error Line 1:8 Expected Operation (/help for command list)\n"); }
+    } else if (str_eq(input, "sudo"))  { print_color("sudo: Error Line 1:6: Expected Operation. (/help for command list)\n", COLOR_RED); }
     else if (starts_with(input, "pkg ")) { cmd_pkg(input + 4); }
     else if (str_eq(input, "pkg"))       { cmd_pkg(""); }
     else if (starts_with(input, "mkdir ")) { cmd_mkdir(input + 6); }
@@ -401,7 +408,7 @@ void execute_command(const char* input) {
     else if (starts_with(input, "cp "))    { cmd_cp(input + 3); }
     else if (str_eq(input, "cp"))        { cmd_cp(""); }
     else {
-        print("Unknown command: ");
+        print_color("Sudo: Unknown command ", COLOR_RED);
         print(input);
         putChar('\n');
     }
