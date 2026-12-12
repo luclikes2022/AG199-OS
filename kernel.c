@@ -566,7 +566,7 @@ void kernel_main(void) {
 
     uint32_t blink_counter = 0;
     int cursor_visible = 1;
-    draw_cursor_char('_');
+    draw_cursor_char('|');
 
     while (1) {
         blink_counter++;
@@ -574,7 +574,7 @@ void kernel_main(void) {
             blink_counter = 0;
             cursor_visible = !cursor_visible;
             if (cursor_visible) {
-                draw_cursor_char('_');
+                draw_cursor_char('|');
             } else {
                 hide_cursor(line_buffer, cursor_index, line_len);
             }
@@ -627,6 +627,6 @@ void kernel_main(void) {
 
         blink_counter = 0;
         cursor_visible = 1;
-        draw_cursor_char('_');
+        draw_cursor_char('|');
     }
 }
