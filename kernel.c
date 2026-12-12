@@ -229,10 +229,10 @@ int fs_has_children(int dir) {
 
 //TERMINAL OUTLINE
 void cmd_mkdir(const char* name) {
-    if (*name == '\0') { print("Usage: Mkdir <folder>\n"); return; }
+    if (*name == '\0') { print_color("E: NO FILE OR DIRECTORY NAME CHOSEN\n", COLOR_RED); return; }
     if (fs_find(name, current_dir) != -1) { print_color("Error: Already exists.\n", COLOR_RED); return; }
     int idx = fs_alloc();
-    if (idx == -1) { print_color("Error: Storage full.\n", COLOR_RED); return; }
+    if (idx == -1) { print_color("E: STORAGE FULL\n", COLOR_RED); return; }
 
     fs[idx].used = 1; fs[idx].is_folder = 1; fs[idx].parent = current_dir;
     str_copy(fs[idx].name, name, MAX_NAME);
@@ -240,7 +240,7 @@ void cmd_mkdir(const char* name) {
 }
 
 void cmd_rmdir(const char* name) {
-    if (*name == '\0') { print("Usage: Rmdir <folder>\n"); return; }
+    if (*name == '\0') { print("E: NO DIRECTORY CHOSEN\n"); return; }
     int idx = fs_find(name, current_dir);
     if (idx == -1 || !fs[idx].is_folder) { print_color("Error: Folder not found.\n", COLOR_RED); return; }
     if (idx == 1 && !is_sudoted) {
@@ -252,7 +252,7 @@ void cmd_rmdir(const char* name) {
 }
 
 void cmd_file(const char* name) {
-    if (*name == '\0') { print("Usage: File <filename>\n"); return; }
+    if (*name == '\0') { print("E: NO FILE NAME CHOSEN\n"); return; }
     if (fs_find(name, current_dir) != -1) { print_color("Error: Already exists.\n", COLOR_RED); return; }
     int idx = fs_alloc();
     if (idx == -1) { print_color("Error: Storage full.\n", COLOR_RED); return; }
@@ -263,7 +263,7 @@ void cmd_file(const char* name) {
 }
 
 void cmd_rmfile(const char* name) {
-    if (*name == '\0') { print("Usage: Rmfile <filename>\n"); return; }
+    if (*name == '\0') { print("E: NO FILE SELECTED\n"); return; }
     int idx = fs_find(name, current_dir);
     if (idx == -1 || fs[idx].is_folder) { print_color("Error: File not found.\n", COLOR_RED); return; }
     if (current_dir == 1 && !is_sudoted) {
@@ -274,7 +274,7 @@ void cmd_rmfile(const char* name) {
 }
 
 void cmd_cd(const char* name) {
-    if (*name == '\0') { print("Usage: cd <folder | .. | />\n"); return; }
+    if (*name == '\0') { print("E: EXPECTED COMMAND (SUDO CP <DESTINATION>\n"); return; }
     if (str_eq(name, "/")) { current_dir = 0; return; }
     if (str_eq(name, "..")) { current_dir = fs[current_dir].parent; return; }
 
@@ -335,7 +335,7 @@ void cmd_cp(const char* args) {
     while (args[i] && args[i] != ' ' && j < MAX_NAME - 1) dest[j++] = args[i++];
     dest[j] = '\0';
 
-    if (!src[0] || !dest[0]) { print("Usage: Cp <source_file> <new_file>\n"); return; }
+    if (!src[0] || !dest[0]) { print_color("E: UNKNOWN COMMAND: (SUDO CP <START> <END>\n", COLOR_RED); return; }
     int src_idx = fs_find(src, current_dir);
     if (src_idx == -1 || fs[src_idx].is_folder) { print_color("Error: Source file not found.\n", COLOR_RED); return; }
     if (fs_find(dest, current_dir) != -1) { print_color("Error: Destination already exists.\n", COLOR_RED); return; }
@@ -353,7 +353,7 @@ void cmd_pkg(const char* pkg_name) {
         print_color("Permission denied. Use: sudo Pkg <package>\n", COLOR_MISC);
         return;
     }
-    if (*pkg_name == '\0') { print("Usage: sudo Pkg <calc | notes | net>\n"); return; }
+    if (*pkg_name == '\0') { print_color("E: UNKNOWN COMMAND (SUDO PKG ___)\n", COLOR_RED); return; }
     if (str_eq(pkg_name, "calc") || str_eq(pkg_name, "notes") || str_eq(pkg_name, "net")) {
         print("Grabbing package: ");
         print(pkg_name);
@@ -424,22 +424,24 @@ static void print_ip(const uint8_t ip[4]) {
 void cmd_ping(const char *arg) {
     while (*arg == ' ') arg++;
     if (*arg == '\0') {
-        print_color("Usage: ping <ip or website>\n", COLOR_RED);
+        print_color("E: NO WEB ADRESS SELECTED\n", COLOR_RED);
         return;
     }
 
     uint8_t target_ip[4];
     if (!parse_ipv4(arg, target_ip)) {
-        print("Resolving ");
+        print("Finding: ");
         print(arg);
         print("...\n");
         if (!net_dns_resolve(arg, target_ip)) {
-            print_color("ping: Could not resolve host.\n", COLOR_RED);
+            print_color("ping: Could not connect to host:", COLOR_RED);
+            print_color(arg, COLOR_RED);
+            print("\n");
             return;
         }
     }
 
-    print("Pinging ");
+    print("Pinging IP: ");
     print_ip(target_ip);
     print("...\n");
 
@@ -449,7 +451,8 @@ void cmd_ping(const char *arg) {
             print_ip(target_ip);
             print(": bytes=16 TTL=64\n");
         } else {
-            print_color("Request timed out.\n", COLOR_RED);
+            print_color("E: Connection timed out\n", COLOR_RED);
+            break;
         }
     }
 }
@@ -539,21 +542,21 @@ void kernel_main(void) {
     uint32_t nic_io_base = pci_find_rtl8139();
     if (nic_io_base != 0) {
         rtl8139_init(nic_io_base);
-        print("RTL8139 Initialized!\n");
+        print_color("RTL8139 Initialized!\n", COLOR_MISC);
 
         uint8_t gw[4] = {8, 8, 8, 8,};
         if (net_ping(gw)) {
-            print("PING TEST: 8.8.8.8 (google.com): SUCCESS\n");
+            print_color("PING TEST: 8.8.8.8 (google.com): SUCCESS\n", COLOR_MISC);
         } else {
-            print("PING TEST: 8.8.8.8 (google.com) : TIMEOUT\n");
+            print_color("PING TEST: 8.8.8.8 (google.com) : TIMEOUT\n", COLOR_RED);
         }
     } else {
         print_color("E: NO RTL8139 NIC FOUND.\n", COLOR_RED);
     }
 
 
-    print("AG199-OS TERMINAL TEST:\n");
-    print("Commands: sudo, Pkg, Mkdir, Rmdir, File, Rmfile, cd, ls, Cp\n\n");
+    print("Saturn OS PING TEST:\n");
+    print("Commands: Sudo, Pkg, Mkdir, Rmdir, File, Rmfile, cd, ls, Cp\n\n");
     print_prompt();
 
     char line_buffer[64];
